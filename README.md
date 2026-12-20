@@ -1,6 +1,7 @@
 ![](https://img.shields.io/badge/GO-passing-green?style=for-the-badge&logo=Go)
 
-Cod is a completion daemon for `bash`, `fish`, and `zsh` written in go built with python.
+Cod is a completion daemon for `zsh` and `bash` written in go built with python.
+`fish` support has been removed in this fork.
 
 [my README (swedish)](./README.2.md)
 [Journal (swedish)](./JOURNAL.md)
@@ -13,7 +14,7 @@ auto-completions for your shell.
 You can either [download](https://github.com/dim-an/cod/releases) or [build](https://github.com/dim-an/cod/blob/master/README.org#Build) the `cod` binary
 for your OS and put it into your `$PATH`.
 
-After that, you will need to edit your init script (e.g. `~/.config/fish/config.fish`, `~/.zshrc`, `~/.bashrc`) and add a few lines for
+After that, you will need to edit your init script (e.g. `~/.zshrc`, `~/.bashrc`) and add a few lines for
 the daemon to work correctly.
 
 ### Bash
@@ -65,17 +66,9 @@ If you found that you need to initialize completion system you can do this by:
 
 Also check [zsh documentation](https://zsh.sourceforge.io/Doc/Release/Completion-System.html).
 
-### Fish
-
-Add the following to `~/.config/fish/config.fish`
-
-```fish
-cod init $fish_pid fish | source
-```
-
 ### Fig
 
-As an alternative, you can also install `cod` with [Fig](https://fig.io/plugins/other/cod_dim-an) in `bash`, `zsh`, or `fish` with just one click.
+As an alternative, you can also install `cod` with [Fig](https://fig.io/plugins/other/cod_dim-an) in `bash` or `zsh` with just one click.
 
 ![https://fig.io/plugins/other/cod_dim-an](https://github.com/TheBearodactyl/assets/blob/main/install-with-fig.svg)
 
@@ -91,10 +84,6 @@ As an alternative, you can also install `cod` with [Fig](https://fig.io/plugins/
 
   Note that default `bash` that is bundled with macOS is too old and `cod`
   doesn't support it.
-
-- fish
-  `cod` works with latest version of `fish` (tested: `v3.1.2`) on Linux
-  (I didn't have a chance to test it on macOS).
 
 # Building cod
 
@@ -160,7 +149,29 @@ The config file allows you to specify rules to either ignore or trust specified 
 
 `cod example-config` prints an example configuration to stdout.
 
-`cod example-config --create` writes an example config to the default directory of said config file (`$XDG_CONFIG_HOME/cod/config.toml`)
+`cod example-config --create` writes an example config to the default directory of said config file (`$XDG_CONFIG_HOME/cod/config.toml`). It also suggests (commented out) rules for the directories in your `PATH`.
+
+## Ignore rules
+
+`cod ignore add <executable>`, `cod ignore list` and `cod ignore remove <executable>` manage `policy = "ignore"` rules in the config file. Other content of the file is left untouched.
+
+# Coexistence with system completions
+
+When cod detects a help command for a program that already has a completion (for example from zsh or bash-completion), it shows how many flags the system completion and cod know and lets you choose:
+
+- `1` don't learn and never ask again (adds an ignore rule),
+- `2` learn as **fallback**: the system completion is used, cod only when it gives no matches,
+- `3` learn and **override** the system completion.
+
+`cod show <command>` shows the mode. Removing a command restores the system completion.
+
+Descriptions of flags are shown in the zsh completion menu. bash cannot show descriptions.
+
+# Commands overview
+
+- `cod list` lists learned commands with completion counts; `cod list --format plain` keeps the old output.
+- `cod show <selector>` shows details of a command.
+- `cod tui` opens a full screen view to browse, update and remove commands and ignore rules.
 
 # Data directories
 

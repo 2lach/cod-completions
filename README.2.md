@@ -4,7 +4,7 @@ Det här dokumentet är en teknisk genomgång av projektet i denna repo. Den bef
 
 ## Sammanfattning
 
-`cod` är ett Go-baserat CLI-verktyg och en shell-completion-daemon för `bash`, `fish` och `zsh`.
+`cod` är ett Go-baserat CLI-verktyg och en shell-completion-daemon för `zsh` och `bash` (fish-stödet är borttaget).
 
 Grundidén är:
 
@@ -33,11 +33,13 @@ Huvudkommandon definieras i `main.go`.
 Publika kommandon:
 
 - `learn <subject>...`: lär in completions från ett help-kommando.
-- `list [--format table|plain] [selector...]` eller `ls`: listar sparade kommandon. Default är en tabell med beskrivning och antal completions; `plain` behåller det äldre `id<TAB>kommando`-formatet.
-- `show <selector...>`: visar detaljer för sparade kommandon, inklusive executable path, kommandobeskrivning och completion-beskrivningar.
+- `list [--format table|plain] [selector...]` eller `ls`: listar sparade kommandon. Default är en tabell med kort kommandonamn, antal completions, antal med description, beskrivning (trunkerad efter terminalbredd) och en summeringsrad; `plain` behåller det äldre `id<TAB>kommando`-formatet.
+- `show <selector...>`: visar detaljer för sparade kommandon, inklusive executable path, läge (fallback/override), kommandobeskrivning och completion-beskrivningar.
+- `ignore add|list|remove <executable>`: hanterar ignore-regler i `config.toml` utan att röra kommentarer eller annan text.
+- `tui`: fullskärmsvy för att bläddra, uppdatera och ta bort kommandon och ignore-regler (egen terminalloop i paketet `tui`, inget TUI-ramverk, se krav N7 i `docs/KRAVSPEC.md`).
 - `remove <selector...>` eller `rm`: tar bort sparade kommandon.
 - `update <selector...>`: kör om tidigare help-kommandon och uppdaterar completions.
-- `init <pid> <shell>`: skriver shell-init-script för bash, fish eller zsh och attachar daemonen.
+- `init <pid> <shell>`: skriver shell-init-script för bash eller zsh och attachar daemonen.
 - `example-config [--create]`: skriver exempelkonfiguration till stdout eller skapar configfilen.
 - `daemon [--foreground]`: startar daemonen.
 
@@ -154,7 +156,7 @@ Parserordning:
 
 Ansvarar för shellspecifik integration och parsing av enkla kommandorader.
 
-- `shells.go`: genererar bash-, fish- och zsh-script.
+- `shells.go`: genererar bash- och zsh-script.
 - `tokenize.go`: tokeniserar shell-kommandon och markerar "scary" syntax.
 - `parse.go`: accepterar endast enkla kommandon och initiala variabelassignments.
 - `quote.go`: shell-quoting.
@@ -211,6 +213,24 @@ go build -o cod
 men då sätts inte `GitSha` på samma sätt som i Makefile.
 
 ## Install
+
+### Bygg och installera från källkod
+
+För en ny installation på Linux, macOS eller i WSL behövs Git, Make och Go 1.26.0 eller nyare. Klona den här forken, bygg binären och installera den utan `sudo`:
+
+```sh
+git clone https://github.com/2lach/cod-completions.git
+cd cod-completions
+make build
+mkdir -p "$HOME/.local/bin"
+install -m 755 ./cod "$HOME/.local/bin/cod"
+```
+
+Om `~/.local/bin` saknas i `PATH`, lägg till `export PATH="$HOME/.local/bin:$PATH"` i `~/.zshrc` eller `~/.bashrc` före [shell-initieringen](./README.md#install). För zsh kan du i stället ladda [cod.plugin.zsh](./cod.plugin.zsh) efter att [completion-systemet](./README.md#compsys_init) initierats. Pluginet bygger inte `cod`, utan använder binären i `PATH`. Öppna en ny terminal och kontrollera installationen med `cod --version`.
+
+### Uppdatera en befintlig installation
+
+Om `cod` redan finns i `PATH` och `python` kör Python 3 kan du uppdatera installationen från repo-roten:
 
 ```sh
 make install
@@ -323,6 +343,9 @@ Selectorformer stöds via `util.CompileSelector`, bland annat:
 
 ## Viktiga beteenden
 
+- Varje inlärt kommando har ett läge: `fallback` (standard, systemets completion först, cod bara om den inte ger några träffar) eller `override`. Vid borttag återställs systemets completion. Se `docs/KRAVSPEC.md` (K7–K9).
+- Vid inlärningsprompten provkörs en interaktiv zsh/bash (`COD_PROBE=1`, tidsgräns 2 s) för att se om systemet redan har en completion.
+- Daemonen läser om `config.toml` när filen ändras.
 - Bara enkla kommandorader analyseras automatiskt. Pipes, redirections och annan komplex shellsyntax ignoreras.
 - `--help` efter `--` räknas inte som help-signal, eftersom parsing avbryts vid `--`.
 - Executables canonicaliseras till absolut path innan completions sparas eller slås upp.

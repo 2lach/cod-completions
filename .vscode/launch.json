@@ -1,0 +1,70 @@
+{
+    // Debugprofiler för cod. Körs i VS Code Remote WSL (cod är Unix-only) med Go-tillägget och Delve (dlv).
+    // Daemon- och CLI-profilerna använder isolerade XDG-kataloger under .debug/ så att din riktiga cod-data inte påverkas.
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Test: aktuellt paket",
+            "type": "go",
+            "request": "launch",
+            "mode": "test",
+            "program": "${fileDirname}"
+        },
+        {
+            "name": "Test: test under markören",
+            "type": "go",
+            "request": "launch",
+            "mode": "test",
+            "program": "${fileDirname}",
+            "args": ["-test.run", "^${selectedText}$"]
+        },
+        {
+            "name": "cod daemon (förgrund)",
+            "type": "go",
+            "request": "launch",
+            "mode": "debug",
+            "program": "${workspaceFolder}",
+            "args": ["daemon", "--foreground"],
+            "env": {
+                "XDG_CONFIG_HOME": "${workspaceFolder}/.debug/config",
+                "XDG_DATA_HOME": "${workspaceFolder}/.debug/data",
+                "XDG_RUNTIME_DIR": "${workspaceFolder}/.debug/run"
+            }
+        },
+        {
+            "name": "cod learn (cat.py --help)",
+            "type": "go",
+            "request": "launch",
+            "mode": "debug",
+            "program": "${workspaceFolder}",
+            "cwd": "${workspaceFolder}/test",
+            "args": ["learn", "--", "binaries/cat.py", "--help"],
+            "env": {
+                "XDG_CONFIG_HOME": "${workspaceFolder}/.debug/config",
+                "XDG_DATA_HOME": "${workspaceFolder}/.debug/data",
+                "XDG_RUNTIME_DIR": "${workspaceFolder}/.debug/run"
+            }
+        },
+        {
+            "name": "cod CLI (fråga efter argument)",
+            "type": "go",
+            "request": "launch",
+            "mode": "debug",
+            "program": "${workspaceFolder}",
+            "cwd": "${workspaceFolder}/test",
+            "args": "${command:pickArgs}",
+            "env": {
+                "XDG_CONFIG_HOME": "${workspaceFolder}/.debug/config",
+                "XDG_DATA_HOME": "${workspaceFolder}/.debug/data",
+                "XDG_RUNTIME_DIR": "${workspaceFolder}/.debug/run"
+            }
+        },
+        {
+            "name": "Attach till körande cod-process",
+            "type": "go",
+            "request": "attach",
+            "mode": "local",
+            "processId": "${command:pickProcess}"
+        }
+    ]
+}
