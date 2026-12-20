@@ -86,17 +86,21 @@ func (ui TerminalUI) GetKeystroke(choice string) (r rune, err error) {
 }
 
 var styleTable = map[string]string{
-	"green": "\033[32m",
+	"green":  "\033[32m",
+	"yellow": "\033[33m",
 }
 
 func (ui TerminalUI) Styled(style, text string) (res string) {
-	if os.Getenv("NO_COLOR") != "" || !terminal.IsTerminal(1) {
-		return text
-	}
+	return styled(style, text, os.Getenv("NO_COLOR") == "" && terminal.IsTerminal(1))
+}
+
+func styled(style, text string, color bool) string {
 	control, ok := styleTable[style]
 	if !ok {
 		panic(fmt.Errorf("unknown style: %v", style))
 	}
-	res = control + text + "\033[0m"
-	return
+	if !color {
+		return text
+	}
+	return control + text + "\033[0m"
 }

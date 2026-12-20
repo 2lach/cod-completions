@@ -21,6 +21,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// K8.1: Uppdateringsskriptet rensar först och registrerar sedan om med kommandots läge.
+// Tidigare saknade __cod_add_completions läges-argument; standardläget är nu fallback.
+// Väntat: "__cod_clear_completions cat.py" följt av "__cod_add_completions cat.py fallback".
 func TestPollUpdates(t *testing.T) {
 	wb := SetupWorkbench(t)
 	defer wb.Close()
@@ -34,5 +37,5 @@ func TestPollUpdates(t *testing.T) {
 
 	out := wb.RunCodCmd("api", "poll-updates", shellPidStr)
 
-	require.Equal(t, "__cod_clear_completions cat.py\n__cod_add_completions cat.py\n", out)
+	require.Equal(t, "__cod_clear_completions cat.py\n__cod_add_completions cat.py fallback\n", out)
 }

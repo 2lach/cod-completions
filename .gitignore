@@ -1,3 +1,5 @@
 .idea
 cod
 test/test-data
+.github/copilot-memories.jsonl
+.vscode/settings.json

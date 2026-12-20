@@ -40,6 +40,8 @@ type CompleteWordsRequest struct {
 
 type CompleteWordsResponse struct {
 	Completions []string
+	// Descriptions[i] belongs to Completions[i]; empty string if missing.
+	Descriptions []string
 }
 
 type DetachRequest struct {
@@ -75,6 +77,7 @@ type ListCommandsResponseItem struct {
 	Description     string
 	Completions     []datastore.Completion
 	CompletionCount int
+	Mode            datastore.Mode
 }
 type ListCommandsResponse struct {
 	CommandItems []ListCommandsResponseItem
@@ -97,6 +100,10 @@ type RemoveCommandsResponse struct {
 type AddHelpPageRequest struct {
 	Command datastore.Command
 	Policy  datastore.Policy
+	// Empty Mode keeps the current mode of the executable (fallback for new ones).
+	Mode datastore.Mode
+	// DryRun runs and parses the help command without storing anything.
+	DryRun bool
 }
 
 type AddHelpPageResponse struct {
@@ -116,6 +123,8 @@ type ParseCommandLineResponse struct {
 	PolicyMode    datastore.Policy
 	Args          []string
 	Env           []string
+	// Shell of the attached client (bash or zsh), empty if unknown.
+	Shell string
 }
 
 type PollUpdatesRequest struct {

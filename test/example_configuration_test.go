@@ -16,6 +16,7 @@ package test
 
 import (
 	"bufio"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,6 +24,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// K3.4, K3.6: `example-config --create` skapar en config som daemonen kan läsa,
+// och ett andra anrop vägrar skriva över den befintliga filen.
+// Väntat: andra --create misslyckas; inlärning och completion fungerar med den skapade configen.
 func TestExampleConfiguration(t *testing.T) {
 	wb := SetupWorkbench(t)
 	defer wb.Close()
@@ -66,4 +70,19 @@ func TestExampleConfiguration(t *testing.T) {
 		"--help",
 		"--version",
 	}, lines)
+}
+
+// K3.5: `example-config` without --create prints the same generated text to stdout.
+// Expected: stdout contains the machine section and equals the file written by --create.
+func TestExampleConfigStdoutMatchesCreate(t *testing.T) {
+	wb := SetupWorkbench(t)
+	defer wb.Close()
+
+	out := wb.RunCodCmd("example-config")
+	require.Contains(t, out, "Detected on this machine")
+
+	wb.RunCodCmd("example-config", "--create")
+	written, err := os.ReadFile(wb.ConfigFile())
+	require.NoError(t, err)
+	require.Equal(t, string(written), out)
 }

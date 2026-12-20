@@ -77,7 +77,7 @@ func main() {
 	var createConfig bool
 
 	addShellArg := func(c *kingpin.CmdClause) *kingpin.CmdClause {
-		c.Arg("shell", "Shell name (bash, zsh or fish).").Required().StringVar(&shell)
+		c.Arg("shell", "Shell name (bash or zsh).").Required().StringVar(&shell)
 		return c
 	}
 
@@ -106,9 +106,18 @@ func main() {
 	update := app.Command("update", "Update known command")
 	update.Arg("selector", "Items to update.").Required().StringsVar(&selectors)
 
+	tuiCmd := app.Command("tui", "Browse learned commands and ignore rules in a full screen view.")
+
 	init := app.Command("init", "Output shell initialization script.")
 	addPidArg(init)
 	addShellArg(init)
+
+	ignore := app.Command("ignore", "Manage ignore rules in the config file.")
+	ignoreAdd := ignore.Command("add", "Never ask to learn this executable.")
+	ignoreAddExecutable := ignoreAdd.Arg("executable", "Executable path or name.").Required().String()
+	ignoreList := ignore.Command("list", "List ignore rules.").Alias("ls")
+	ignoreRemove := ignore.Command("remove", "Remove ignore rule.").Alias("rm")
+	ignoreRemoveExecutable := ignoreRemove.Arg("executable", "Executable path or name, exactly as in the rule.").Required().String()
 
 	exampleConfig := app.Command("example-config", "print example configuration to stdout")
 	exampleConfig.Flag(
@@ -138,6 +147,7 @@ func main() {
 	apiListClients := api.Command("list-clients", "help list all attached shells").Hidden()
 
 	apiCompleteWords := api.Command("complete-words", "Get completions for given command line.").Hidden()
+	apiCompleteWordsDescriptions := apiCompleteWords.Flag("descriptions", "Print 'completion<TAB>description' lines.").Bool()
 	addPidArg(apiCompleteWords)
 	apiCompleteWordsCWord := apiCompleteWords.Arg("c-word", "Index of a word being completed.").Required().Int()
 	apiCompleteWordsWords := apiCompleteWords.Arg("words", "Command line being completed.").Required().Strings()
@@ -165,8 +175,16 @@ func main() {
 		removeMain(selectors)
 	case update.FullCommand():
 		updateMain(selectors)
+	case tuiCmd.FullCommand():
+		tuiMain()
 	case exampleConfig.FullCommand():
 		exampleConfigMain(createConfig)
+	case ignoreAdd.FullCommand():
+		ignoreAddMain(*ignoreAddExecutable)
+	case ignoreList.FullCommand():
+		ignoreListMain()
+	case ignoreRemove.FullCommand():
+		ignoreRemoveMain(*ignoreRemoveExecutable)
 
 	// api
 	case apiAttach.FullCommand():
@@ -176,7 +194,7 @@ func main() {
 	case apiPostexec.FullCommand():
 		apiPostexecMain(pid, *apiPostexecCommand)
 	case apiCompleteWords.FullCommand():
-		apiCompleteWordsMain(pid, *apiCompleteWordsCWord, *apiCompleteWordsWords)
+		apiCompleteWordsMain(pid, *apiCompleteWordsCWord, *apiCompleteWordsWords, *apiCompleteWordsDescriptions)
 	case apiListClients.FullCommand():
 		apiListClientsMain()
 	case apiForkedDaemon.FullCommand():

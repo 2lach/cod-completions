@@ -23,7 +23,7 @@ import (
 
 type ShellScriptGenerator interface {
 	GetPreamble() []string
-	GenerateCompletions(executableName string, completions []datastore.Completion) []string
+	GenerateCompletions(executablePath string, mode datastore.Mode) []string
 	ResetCommand(executablePath string) []string
 }
 
@@ -31,10 +31,6 @@ func NewShellScriptGenerator(shell string, codBinary string) (ShellScriptGenerat
 	switch shell {
 	case "bash":
 		return &Bash{
-			codBinary,
-		}, nil
-	case "fish":
-		return &Fish{
 			codBinary,
 		}, nil
 	case "zsh":
@@ -80,26 +76,67 @@ function __cod_postexec_zsh() {
     return "$old_exit_code"
 }
 
+# Completion function the system had before cod registered itself, per command name.
+typeset -gA __cod_orig_comps
+
+# $1: command name, $2: mode (fallback|override)
 function __cod_add_completions() {
-	# -n :: not override existing completions
-    compdef -n __cod_complete_zsh "$1"
+	local name="$1" mode="$2" current="${_comps[$1]}"
+	if [[ "$current" == __cod_* ]] ; then
+		current="${__cod_orig_comps[$name]}"
+	fi
+	__cod_orig_comps[$name]="$current"
+	if [[ -z "$current" || "$mode" == override ]] ; then
+		compdef __cod_complete_zsh "$name"
+	else
+		compdef __cod_complete_fallback_zsh "$name"
+	fi
 }
 
+# Removes cod completion and restores the system completion if there was one.
 function __cod_clear_completions() {
-    if [[ "${_comps[$1]}" == __cod_complete_zsh ]] ; then
-        compdef -d "$1"
-    fi
+	local name="$1"
+	if [[ "${_comps[$name]}" == __cod_* ]] ; then
+		if [[ -n "${__cod_orig_comps[$name]}" ]] ; then
+			compdef "${__cod_orig_comps[$name]}" "$name"
+		else
+			compdef -d "$name"
+		fi
+	fi
+	unset "__cod_orig_comps[$name]"
+}
+
+# System completion first; cod only when the system produced no matches.
+function __cod_complete_fallback_zsh() {
+	local orig="${__cod_orig_comps[${words[1]:t}]}"
+	local -i before="${compstate[nmatches]}"
+	if [[ -n "$orig" ]] ; then
+		"$orig" "$@"
+	fi
+	if (( ${compstate[nmatches]} > before )) ; then
+		return 0
+	fi
+	__cod_complete_zsh "$@"
 }
 
 function __cod_complete_zsh() {
-    local c
-	local cs
-	local c_word
-	c_word=$(($CURRENT - 1))
-	cs=("${(f)$(command $__COD_BINARY api complete-words -- $$ "$c_word" "${words[@]}")}")
-	for c in "${cs[@]}" ; do
-        compadd -- "$c"
-    done
+	local line flag desc
+	local -a cs flags descs
+	cs=("${(@f)$(command $__COD_BINARY api complete-words --descriptions -- $$ "$(($CURRENT - 1))" "${words[@]}" 2> /dev/null)}")
+	for line in "${cs[@]}" ; do
+		[[ -z "$line" ]] && continue
+		flag="${line%%$'\t'*}"
+		desc="${line#*$'\t'}"
+		flags+=("$flag")
+		if [[ -n "$desc" && "$desc" != "$line" ]] ; then
+			descs+=("$flag  -- $desc")
+		else
+			descs+=("$flag")
+		fi
+	done
+	if (( ${#flags} )) ; then
+		compadd -l -d descs -- "${flags[@]}"
+	fi
 	_path_files
 }
 precmd_functions+=("__cod_postexec_zsh")
@@ -115,74 +152,26 @@ command $__COD_BINARY api attach -- $$ zsh
 	return
 }
 
-func (z *Zsh) GenerateCompletions(executablePath string, _ []datastore.Completion) (script []string) {
-	script = []string{
+func (z *Zsh) GenerateCompletions(executablePath string, mode datastore.Mode) (script []string) {
+	return addCompletionsCommand(executablePath, mode)
+}
+
+func addCompletionsCommand(executablePath string, mode datastore.Mode) []string {
+	if mode == "" {
+		mode = datastore.ModeFallback
+	}
+	return []string{
 		fmt.Sprintf(
-			"__cod_add_completions %v",
+			"__cod_add_completions %v %v",
 			quoteArg(filepath.Base(executablePath)),
+			quoteArg(string(mode)),
 		),
 	}
-	return
 }
 
 func (z *Zsh) ResetCommand(executablePath string) (script []string) {
 	script = []string{
 		fmt.Sprintf("__cod_clear_completions %v", quoteArg(filepath.Base(executablePath))),
-	}
-	return
-}
-
-//
-// Fish
-//
-
-type Fish struct {
-	codCommandPath string
-}
-
-func (f *Fish) GenerateCompletions(executablePath string, _ []datastore.Completion) (shellScript []string) {
-	shellScript = []string{
-		fmt.Sprintf("complete --command %s --arguments '(__cod_complete_fish)'",
-			quoteArg(filepath.Base(executablePath))),
-	}
-	return
-}
-
-func (f *Fish) ResetCommand(executablePath string) (shellScript []string) {
-	return []string{
-		fmt.Sprintf("complete --command %s --erase",
-			quoteArg(filepath.Base(executablePath))),
-	}
-}
-
-func (f *Fish) GetPreamble() (lines []string) {
-	lines = []string{
-		fmt.Sprintf("set -g __COD_BINARY %v", quoteArg(f.codCommandPath)),
-		`
-function __cod_complete_fish
-    set -l words (commandline --current-process --tokenize --cut-at-cursor)
-    set -l cword (count $words)
-    set -l words $words (commandline --current-token --cut-at-cursor)
-    set -l compreply (command $__COD_BINARY api complete-words -- %self "$cword" $words)
-    for entry in $compreply
-        echo $entry
-    end
-    return 0
-end
-
-function __fish_cod_get_completions
-end
-
-function __cod_postexec_fish --on-event fish_postexec
-	set -l cmd "$argv[1]"
-	if test -n "$cmd" -a "$status" -eq 0
-		command $__COD_BINARY api postexec -- %self "$cmd"
-	end
-	command $__COD_BINARY api poll-updates -- %self | source
-end
-
-cod api attach -- %self fish
-`,
 	}
 	return
 }
@@ -195,14 +184,8 @@ type Bash struct {
 	codCommandPath string
 }
 
-func (b *Bash) GenerateCompletions(executablePath string, _ []datastore.Completion) (lines []string) {
-	lines = []string{
-		fmt.Sprintf(
-			"__cod_add_completions %v",
-			quoteArg(filepath.Base(executablePath)),
-		),
-	}
-	return
+func (b *Bash) GenerateCompletions(executablePath string, mode datastore.Mode) (lines []string) {
+	return addCompletionsCommand(executablePath, mode)
 }
 
 func (b *Bash) ResetCommand(executablePath string) (lines []string) {
@@ -233,24 +216,71 @@ function __cod_unref_trace() {
 	fi
 }
 
+# 'complete -p' line the system had before cod registered itself, per command name.
+declare -gA __cod_orig_specs
+
+# $1: command name, $2: mode (fallback|override)
 function __cod_add_completions() {
 	$cod_enable_trace && __cod_ref_trace
 
-	complete -o filenames -o bashdefault -F __cod_complete_bash "$1"
+	local name="$1" mode="$2" spec
+	# bash-completion loads completions lazily; load now so an existing one can be detected.
+	if declare -F __load_completion > /dev/null ; then
+		__load_completion "$name" > /dev/null 2>&1
+	fi
+	spec=$(complete -p "$name" 2> /dev/null)
+	if [[ "$spec" == *" -F __cod_complete_"* ]] ; then
+		spec="${__cod_orig_specs[$name]}"
+	fi
+
+	if [[ -n "$spec" && ! "$spec" =~ \ -F\  ]] ; then
+		# Only function based ('-F') system completions can be combined with cod; keep the system one.
+		$cod_enable_trace && __cod_unref_trace
+		return 0
+	fi
+
+	__cod_orig_specs[$name]="$spec"
+	if [[ -z "$spec" || "$mode" == override ]] ; then
+		complete -o filenames -o bashdefault -F __cod_complete_bash "$name"
+	else
+		complete -o filenames -o bashdefault -F __cod_complete_fallback_bash "$name"
+	fi
 
 	$cod_enable_trace && __cod_unref_trace
 	return 0
 }
 
+# Removes cod completion and restores the system completion if there was one.
 function __cod_clear_completions() {
 	$cod_enable_trace && __cod_ref_trace
 
-	local TO_KEEP
-	TO_KEEP=$(complete -p | command $__COD_BINARY api bash-clean-completions -- "$1")
-	eval "$TO_KEEP"
+	local name="$1"
+	if [[ "$(complete -p "$name" 2> /dev/null)" == *" -F __cod_complete_"* ]] ; then
+		if [[ -n "${__cod_orig_specs[$name]}" ]] ; then
+			eval "${__cod_orig_specs[$name]}"
+		else
+			local TO_KEEP
+			TO_KEEP=$(complete -p | command $__COD_BINARY api bash-clean-completions -- "$name")
+			eval "$TO_KEEP"
+		fi
+	fi
+	unset "__cod_orig_specs[$name]"
 
 	$cod_enable_trace && __cod_unref_trace
 	return 0
+}
+
+# System completion first; cod only when the system produced no candidates.
+function __cod_complete_fallback_bash() {
+	local spec="${__cod_orig_specs[${1##*/}]}"
+	COMPREPLY=()
+	if [[ "$spec" =~ \ -F\ ([^ ]+) ]] ; then
+		"${BASH_REMATCH[1]}" "$@"
+	fi
+	if [ "${#COMPREPLY[@]}" -gt 0 ] ; then
+		return 0
+	fi
+	__cod_complete_bash "$@"
 }
 
 function __cod_complete_bash() {

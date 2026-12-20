@@ -80,6 +80,33 @@ type serverImpl struct {
 	storage       datastore.Storage
 
 	userConfiguration UserConfiguration
+	// Modification time and size of the config file when it was last loaded.
+	userConfigurationStamp string
+}
+
+func configStamp(path string) string {
+	st, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d/%d", st.ModTime().UnixNano(), st.Size())
+}
+
+// reloadUserConfigurationIfChanged must be called with s.mutex held.
+func (s *serverImpl) reloadUserConfigurationIfChanged() {
+	path := s.configuration.GetUserConfiguration()
+	stamp := configStamp(path)
+	if stamp == s.userConfigurationStamp {
+		return
+	}
+	s.userConfigurationStamp = stamp
+	cfg, err := LoadUserConfiguration(path, s.configuration.GetHomeDir())
+	if err != nil {
+		log.Printf("cannot reload user configuration, keeping previous one: %v", err)
+		return
+	}
+	log.Printf("reloaded user configuration %v", path)
+	s.userConfiguration = cfg
 }
 
 func (s *serverImpl) Serve() (err error) {
@@ -253,6 +280,7 @@ func (s *serverImpl) initializeStorage() (err error) {
 	if err != nil {
 		return
 	}
+	s.userConfigurationStamp = configStamp(s.configuration.GetUserConfiguration())
 	return
 }
 
@@ -335,6 +363,7 @@ func (s *serverImpl) handleCompleteWords(req *CompleteWordsRequest, _ *util.Warn
 
 		if ok {
 			rsp.Completions = append(rsp.Completions, completion.Flag)
+			rsp.Descriptions = append(rsp.Descriptions, completion.Description)
 		}
 	}
 
@@ -369,7 +398,7 @@ func (s *serverImpl) handleInitScript(req *InitScriptRequest, _ *util.Warner) (r
 	}
 	for _, helpPage := range helpPageList {
 		rsp.Script = append(
-			rsp.Script, info.scriptGenerator.GenerateCompletions(helpPage.ExecutablePath, helpPage.Completions)...,
+			rsp.Script, info.scriptGenerator.GenerateCompletions(helpPage.ExecutablePath, helpPage.Mode)...,
 		)
 	}
 	return
@@ -438,6 +467,7 @@ func (s *serverImpl) handleListCommands(req *ListCommandsRequest, _ *util.Warner
 				Description:     helpPage.Description,
 				Completions:     helpPage.Completions,
 				CompletionCount: helpPage.CompletionCount,
+				Mode:            helpPage.Mode,
 			}
 			rsp.CommandItems = append(rsp.CommandItems, item)
 		}
@@ -525,6 +555,12 @@ func (s *serverImpl) handleAddHelpPage(req *AddHelpPageRequest, _ *util.Warner) 
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
+	if req.DryRun {
+		rsp.HelpPage = *helpPage
+		return
+	}
+
+	helpPage.Mode = req.Mode
 	var status datastore.AddHelpPageStatus
 	status, err = s.storage.AddHelpPage(helpPage, req.Policy)
 	if err != nil {
@@ -556,7 +592,12 @@ func (s *serverImpl) handlePollUpdates(req *PollUpdatesRequest) (rsp PollUpdates
 
 		rsp.Script = append(rsp.Script, info.scriptGenerator.ResetCommand(executablePath)...)
 		if len(completions) > 0 {
-			rsp.Script = append(rsp.Script, info.scriptGenerator.GenerateCompletions(executablePath, completions)...)
+			var mode datastore.Mode
+			mode, err = s.storage.GetExecutableMode(executablePath)
+			if err != nil {
+				return
+			}
+			rsp.Script = append(rsp.Script, info.scriptGenerator.GenerateCompletions(executablePath, mode)...)
 		}
 		delete(info.executablesToUpdate, executablePath)
 	}
@@ -601,9 +642,16 @@ loop:
 		if err != nil {
 			return
 		}
+		s.mutex.Lock()
+		s.reloadUserConfigurationIfChanged()
+		configPolicy := s.userConfiguration.GetExecutablePolicy(rsp.Args[0])
+		if info, ok := s.shellInfoMap[req.Pid]; ok {
+			rsp.Shell = info.shell
+		}
+		s.mutex.Unlock()
 		if policy != datastore.PolicyUnknown {
 			rsp.PolicyMode = policy
-		} else if policy = s.userConfiguration.GetExecutablePolicy(rsp.Args[0]); policy != datastore.PolicyUnknown {
+		} else if policy = configPolicy; policy != datastore.PolicyUnknown {
 			rsp.PolicyMode = policy
 		} else {
 			rsp.PolicyMode = datastore.PolicyAsk

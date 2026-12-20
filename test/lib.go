@@ -54,14 +54,10 @@ func SetupWorkbench(t *testing.T) Workbench {
 	workDir, err := os.Getwd()
 	require.Nil(t, err)
 
-	// Length of unix socket path is limited.
-	// Sometimes test frameworks create very long paths.
-	// Here we try to shorten it.
-	shortWd := filepath.Join(systemTmpDir, "wd")
-	err = os.Symlink(workDir, shortWd)
-	require.Nil(t, err)
-
-	testRoot := filepath.Join(shortWd, "test-data")
+	// Testdata (inklusive daemonens unix-socket) ligger under systemTmpDir:
+	// kort sökväg (socket-längdgräns) och riktigt Linux-filsystem
+	// (repot kan ligga på /mnt/c i WSL där sockets inte stöds).
+	testRoot := filepath.Join(systemTmpDir, "test-data")
 
 	err = util.CreateDirIfNotExists(testRoot)
 	util.VerifyPanic(err)
@@ -75,6 +71,16 @@ func SetupWorkbench(t *testing.T) Workbench {
 
 	testDataDir := filepath.Join(currentTestWorkDir, "tmp")
 	err = os.Mkdir(testDataDir, 0755)
+	util.VerifyPanic(err)
+
+	// Eget HOME/ZDOTDIR per test: cods provkörning startar zsh/bash som läser rc-filer,
+	// och testerna får aldrig läsa användarens riktiga .zshrc/.bashrc.
+	homeDir := filepath.Join(currentTestWorkDir, "home")
+	err = os.Mkdir(homeDir, 0755)
+	util.VerifyPanic(err)
+	err = os.WriteFile(filepath.Join(homeDir, ".zshrc"), []byte("autoload -U compinit && compinit -u\n"), 0644)
+	util.VerifyPanic(err)
+	err = os.WriteFile(filepath.Join(homeDir, ".bashrc"), nil, 0644)
 	util.VerifyPanic(err)
 
 	codBinary := os.Getenv("COD_TEST_BINARY")
@@ -184,8 +190,20 @@ func (wb *Workbench) NewCodCmd(args ...string) exec.Cmd {
 	cmd.Env = os.Environ()
 	cmd.Env = append(cmd.Env, fmt.Sprintf("XDG_CONFIG_HOME=%v", wb.getConfigHome()))
 	cmd.Env = append(cmd.Env, fmt.Sprintf("XDG_DATA_HOME=%v", wb.getDataHome()))
+	cmd.Env = append(cmd.Env, fmt.Sprintf("HOME=%v", wb.HomeDir()))
+	cmd.Env = append(cmd.Env, fmt.Sprintf("ZDOTDIR=%v", wb.HomeDir()))
 
 	return cmd
+}
+
+// HomeDir är testets HOME (och ZDOTDIR) med egna .zshrc och .bashrc.
+func (wb *Workbench) HomeDir() string {
+	return filepath.Join(wb.currentTestWorkDir, "home")
+}
+
+// ConfigFile är sökvägen till cods config.toml i testet.
+func (wb *Workbench) ConfigFile() string {
+	return filepath.Join(wb.getConfigHome(), "cod", "config.toml")
 }
 
 func (wb *Workbench) getConfigHome() string {
@@ -237,6 +255,10 @@ func (wb *Workbench) Close() {
 		delete(wb.fakeShellProcMap, pid)
 	}
 
+	if wb.t.Failed() {
+		log.Printf("Keeping test data for debugging: %s", wb.systemTmpDir)
+		return
+	}
 	err := os.RemoveAll(wb.systemTmpDir)
 	util.VerifyPanic(err)
 }

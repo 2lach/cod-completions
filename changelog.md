@@ -1,5 +1,28 @@
 <!--The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).-->
 
+## [Unreleased] - 2026-12-19
+
+### Added
+
+- Coexistence with system completions: each learned command has a mode, `fallback` (default: cod is used only when the system completion gives no matches) or `override`. SQLite schema v3 with migration from v1/v2.
+- Detection of existing system completions (zsh via an interactive probe shell, bash via `complete -p`/`-F`) with a coverage line (system flags, cod flags, overlap).
+- New learn prompt when a system completion exists: `1` never ask again (ignore rule), `2` learn as fallback, `3` use instead of the system completion.
+- `cod ignore add|list|remove`: manages ignore rules in `config.toml` without touching comments or other text. The daemon reloads the config when it changes.
+- Descriptions in the zsh completion menu (`api complete-words --descriptions`).
+- `cod list` columns `Completions` and `Described`, and a summary line.
+- `cod show` shows the mode.
+- `cod example-config` suggests (commented out) rules for the directories in `PATH`.
+- `cod tui`: full screen view of learned commands and ignore rules (own minimal terminal loop, no TUI framework).
+
+### Changed
+
+- `cod list` shows the short command name (`ag` instead of `/opt/homebrew/bin/ag --help`) and truncates descriptions to the terminal width.
+- E2E test data lives in `/tmp`, so tests also run when the repo is on `/mnt/c` in WSL.
+
+### Removed
+
+- fish support.
+
 ## [Unreleased] - 2026-05-17
 
 ### Added

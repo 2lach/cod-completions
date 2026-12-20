@@ -25,7 +25,7 @@ import (
 	_ "github.com/ncruces/go-sqlite3/driver"
 )
 
-var CurrentSchemaVersion = 2
+var CurrentSchemaVersion = 3
 
 type Storage interface {
 	GetCommandPolicy(args []string) (policy Policy, err error)
@@ -33,6 +33,7 @@ type Storage interface {
 	GetAllCompletions() (pages []HelpPage, err error)
 	GetCompletions(path string) (completions []Completion, err error)
 	GetCompletionsByPrefix(path, prefix string) (completions []Completion, err error)
+	GetExecutableMode(path string) (mode Mode, err error)
 
 	AddHelpPage(helpPage *HelpPage, policy Policy) (status AddHelpPageStatus, err error)
 
@@ -161,6 +162,30 @@ func escapeLikePrefix(prefix string) string {
 	return replacer.Replace(prefix) + "%"
 }
 
+func getExecutableMode(tx *sql.Tx, executablePath string) (mode Mode, err error) {
+	var overrides int
+	err = tx.QueryRow(
+		`select count(*) from HelpPage where ExecutablePath = ? and Mode = ?`,
+		executablePath, ModeOverride,
+	).Scan(&overrides)
+	if err != nil {
+		return
+	}
+	mode = ModeFallback
+	if overrides > 0 {
+		mode = ModeOverride
+	}
+	return
+}
+
+func (s *sqliteStorage) GetExecutableMode(executablePath string) (mode Mode, err error) {
+	err = withTransaction(s.db, func(tx *sql.Tx) (err error) {
+		mode, err = getExecutableMode(tx, executablePath)
+		return
+	})
+	return
+}
+
 func (s *sqliteStorage) GetCompletionsByPrefix(executablePath, prefix string) (completions []Completion, err error) {
 	err = withTransaction(s.db, func(tx *sql.Tx) (err error) {
 		rows, err := tx.Query(`
@@ -198,6 +223,18 @@ func (s *sqliteStorage) AddHelpPage(helpPage *HelpPage, policy Policy) (status A
 			} else if err != nil {
 				return
 			}
+		}
+
+		if helpPage.Mode == "" {
+			helpPage.Mode, err = getExecutableMode(tx, helpPage.ExecutablePath)
+			if err != nil {
+				return
+			}
+		}
+		// Mode is per executable: keep all help pages of the executable in sync.
+		_, err = tx.Exec(`update HelpPage set Mode = ? where ExecutablePath = ?`, helpPage.Mode, helpPage.ExecutablePath)
+		if err != nil {
+			return
 		}
 
 		var rowIdToReplace *int64
@@ -264,6 +301,7 @@ func (s *sqliteStorage) ListHelpPages() (result []HelpPageInfo, err error) {
 			HelpPage.ExecutablePath,
 			HelpPage.Description,
 			HelpPage.CommandJson,
+			HelpPage.Mode,
 			count(Completion.CompletionId)
 		from HelpPage
 		left join Completion on Completion.HelpPageId = HelpPage.HelpPageId
@@ -279,7 +317,7 @@ func (s *sqliteStorage) ListHelpPages() (result []HelpPageInfo, err error) {
 	for rows.Next() {
 		var commandJson []byte
 		item := HelpPageInfo{}
-		err = rows.Scan(&item.Id, &item.ExecutablePath, &item.Description, &commandJson, &item.CompletionCount)
+		err = rows.Scan(&item.Id, &item.ExecutablePath, &item.Description, &commandJson, &item.Mode, &item.CompletionCount)
 		if err != nil {
 			return
 		}
@@ -344,7 +382,7 @@ func (s *sqliteStorage) GetCommandPolicy(args []string) (policy Policy, err erro
 
 func (s *sqliteStorage) GetAllCompletions() (pages []HelpPage, err error) {
 	rows, err := s.db.Query(`
-		select HelpPage.ExecutablePath, HelpPage.Description, Completion.Flag, Completion.Context, Completion.Description
+		select HelpPage.ExecutablePath, HelpPage.Description, HelpPage.Mode, Completion.Flag, Completion.Context, Completion.Description
 		from Completion
 		inner join HelpPage on (HelpPage.HelpPageId = Completion.HelpPageId)
 	`)
@@ -356,9 +394,10 @@ func (s *sqliteStorage) GetAllCompletions() (pages []HelpPage, err error) {
 	helpPageMap := make(map[string]*HelpPage)
 	for rows.Next() {
 		var executablePath, helpPageDescription string
+		var mode Mode
 		var contextBytes sql.NullString
 		completion := Completion{}
-		err = rows.Scan(&executablePath, &helpPageDescription, &completion.Flag, &contextBytes, &completion.Description)
+		err = rows.Scan(&executablePath, &helpPageDescription, &mode, &completion.Flag, &contextBytes, &completion.Description)
 		if err != nil {
 			return
 		}
@@ -374,6 +413,7 @@ func (s *sqliteStorage) GetAllCompletions() (pages []HelpPage, err error) {
 			helpPage = &HelpPage{
 				ExecutablePath: executablePath,
 				Description:    helpPageDescription,
+				Mode:           mode,
 			}
 			helpPageMap[executablePath] = helpPage
 		}
@@ -507,15 +547,17 @@ func insertHelpPage(tx *sql.Tx, executablePath string, rowIdToReplace *int64, co
 			                     CommandArgsCheckSum,
 			                     CommandJson,
 			                     Policy,
-			                     Description
-			) values (?, ?, ?, ?, ?, ?, ?)
+			                     Description,
+			                     Mode
+			) values (?, ?, ?, ?, ?, ?, ?, ?)
 		`, rowIdToReplace,
 		executablePath,
 		helpPage.CheckSum,
 		commandChecksum,
 		helpPageCommandJson,
 		policy,
-		helpPage.Description)
+		helpPage.Description,
+		helpPage.Mode)
 	if err != nil {
 		return
 	}
@@ -577,13 +619,14 @@ func updateSchema(db *sql.DB) (err error) {
 			CommandJson         text,
 			Policy              text,
 			Description         text not null default '',
+			Mode                text not null default 'fallback',
 			unique              (ExecutablePath, HelpTextCheckSum),
 			unique              (ExecutablePath, CommandArgsCheckSum)
 		)`,
 		`create index HelpPage_ExecutablePath ON HelpPage (ExecutablePath)`,
 		`create index HelpPage_ExecutablePath_HelpTextCheckSum ON HelpPage (ExecutablePath, HelpTextCheckSum)`,
 		`create index HelpPage_ExecutablePath_CommandArgsCheckSum ON HelpPage (ExecutablePath, CommandArgsCheckSum)`,
-		`PRAGMA user_version = 2`,
+		`PRAGMA user_version = 3`,
 	}
 	err = withTransaction(db, func(tx *sql.Tx) error {
 		for _, stmt := range schemaStatements {
@@ -596,18 +639,27 @@ func updateSchema(db *sql.DB) (err error) {
 	return
 }
 
+var migrations = map[int][]string{
+	1: {
+		`alter table HelpPage add column Description text not null default ''`,
+		`alter table Completion add column Description text not null default ''`,
+		`create index Completion_SourceId_Flag ON Completion (HelpPageId, Flag)`,
+		`PRAGMA user_version = 2`,
+	},
+	2: {
+		`alter table HelpPage add column Mode text not null default 'fallback'`,
+		`PRAGMA user_version = 3`,
+	},
+}
+
+// migrateSchema upgrades step by step (v1 -> v2 -> v3 ...) until CurrentSchemaVersion.
 func migrateSchema(userVersion int, db *sql.DB) (err error) {
-	switch userVersion {
-	case CurrentSchemaVersion:
-		break
-	case 1:
+	for userVersion < CurrentSchemaVersion {
+		statements, ok := migrations[userVersion]
+		if !ok {
+			return fmt.Errorf("unknown db version: %v", userVersion)
+		}
 		err = withTransaction(db, func(tx *sql.Tx) error {
-			statements := []string{
-				`alter table HelpPage add column Description text not null default ''`,
-				`alter table Completion add column Description text not null default ''`,
-				`create index Completion_SourceId_Flag ON Completion (HelpPageId, Flag)`,
-				`PRAGMA user_version = 2`,
-			}
 			for _, stmt := range statements {
 				if _, err := tx.Exec(stmt); err != nil {
 					return err
@@ -615,8 +667,13 @@ func migrateSchema(userVersion int, db *sql.DB) (err error) {
 			}
 			return nil
 		})
-	default:
-		panic(fmt.Errorf("unknown db version: %v", userVersion))
+		if err != nil {
+			return
+		}
+		userVersion++
+	}
+	if userVersion != CurrentSchemaVersion {
+		return fmt.Errorf("unknown db version: %v", userVersion)
 	}
 	return
 }

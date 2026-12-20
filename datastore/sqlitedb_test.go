@@ -194,6 +194,118 @@ func TestMigrationV1ToV2(t *testing.T) {
 	require.Len(t, helpPages, 1)
 	require.Equal(t, "", helpPages[0].Description)
 	require.Equal(t, 1, helpPages[0].CompletionCount)
+	// K8.1: v1-databaser migreras hela vägen till v3 och får standardläget fallback.
+	require.Equal(t, ModeFallback, helpPages[0].Mode)
+}
+
+// K8.1, N2: En v2-databas (före Mode-kolumnen) migreras till v3 utan dataförlust.
+// Väntat: befintlig completion och description finns kvar, läget blir fallback,
+// och user_version blir 3.
+func TestSchemaV3Migration(t *testing.T) {
+	tmp, err := ioutil.TempFile("", "cod-sqlite-v2")
+	util.VerifyPanic(err)
+	filename := tmp.Name()
+	require.NoError(t, tmp.Close())
+	defer func() {
+		_ = os.Remove(filename)
+	}()
+
+	rawDb, err := sql.Open("sqlite3", filename)
+	require.NoError(t, err)
+	v2Statements := []string{
+		`create table Completion (
+			CompletionId   integer not null primary key autoincrement,
+			HelpPageId     integer not null,
+			Flag           text not null,
+			Context        text,
+			Description    text not null default '',
+			foreign key (HelpPageId) references HelpPage(HelpPageId)
+		)`,
+		`create table HelpPage (
+		    HelpPageId          integer not null primary key autoincrement,
+			ExecutablePath      text,
+			HelpTextCheckSum    text,
+			CommandArgsCheckSum text,
+			CommandJson         text,
+			Policy              text,
+			Description         text not null default '',
+			unique              (ExecutablePath, HelpTextCheckSum),
+			unique              (ExecutablePath, CommandArgsCheckSum)
+		)`,
+		`insert into HelpPage(ExecutablePath, HelpTextCheckSum, CommandArgsCheckSum, CommandJson, Policy, Description)
+		 values('/v2', 'h', 'c', '{"Args":["/v2","--help"],"Env":null,"Dir":"/tmp"}', '', 'v2 tool')`,
+		`insert into Completion(HelpPageId, Flag, Context, Description) values(1, '--v2', '{}', 'v2 flag')`,
+		`PRAGMA user_version = 2`,
+	}
+	for _, stmt := range v2Statements {
+		_, err = rawDb.Exec(stmt)
+		require.NoError(t, err)
+	}
+	require.NoError(t, rawDb.Close())
+
+	storage, err := NewSqliteStorage(filename)
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, storage.Close())
+	}()
+
+	helpPages, err := storage.ListHelpPages()
+	require.NoError(t, err)
+	require.Len(t, helpPages, 1)
+	require.Equal(t, "v2 tool", helpPages[0].Description)
+	require.Equal(t, ModeFallback, helpPages[0].Mode)
+	require.Equal(t, []Completion{{Flag: "--v2", Description: "v2 flag"}}, helpPages[0].Completions)
+
+	var version int
+	checkDb, err := sql.Open("sqlite3", filename)
+	require.NoError(t, err)
+	defer func() { _ = checkDb.Close() }()
+	require.NoError(t, checkDb.QueryRow("PRAGMA user_version").Scan(&version))
+	require.Equal(t, 3, version)
+}
+
+// K8.1: Läget sparas per executable och bevaras vid ominlärning.
+// Väntat: standard är fallback; en sida med override sätter override för hela
+// executablen; en senare inlärning med tomt läge (t.ex. `cod update`) behåller override.
+func TestModeStored(t *testing.T) {
+	db := newTestSqliteStorage(t)
+
+	add := func(checkSum string, mode Mode) {
+		_, err := db.AddHelpPage(&HelpPage{
+			ExecutablePath: "/tool",
+			Completions:    []Completion{{Flag: "--" + checkSum}},
+			CheckSum:       checkSum,
+			Command:        Command{Args: []string{"/tool", checkSum, "--help"}},
+			Mode:           mode,
+		}, PolicyUnknown)
+		require.NoError(t, err)
+	}
+	mode := func() Mode {
+		m, err := db.GetExecutableMode("/tool")
+		require.NoError(t, err)
+		return m
+	}
+
+	require.Equal(t, ModeFallback, mode(), "okänd executable har fallback")
+
+	add("a", "")
+	require.Equal(t, ModeFallback, mode())
+
+	add("b", ModeOverride)
+	require.Equal(t, ModeOverride, mode())
+	pages, err := db.ListHelpPages()
+	require.NoError(t, err)
+	for _, p := range pages {
+		require.Equal(t, ModeOverride, p.Mode, "alla sidor för executablen synkas")
+	}
+
+	add("a", "")
+	require.Equal(t, ModeOverride, mode(), "tomt läge behåller befintligt")
+
+	all, err := db.GetAllCompletions()
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	require.Equal(t, ModeOverride, all[0].Mode)
 }
 
 func TestAddSamePage(t *testing.T) {

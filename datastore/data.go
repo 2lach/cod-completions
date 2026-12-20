@@ -43,6 +43,16 @@ const (
 	AddHelpPageStatusUpdated = AddHelpPageStatus("updated")
 )
 
+// Mode controls how cod completions coexist with completions provided by the system.
+type Mode string
+
+const (
+	// ModeFallback: system completion first, cod only if the system gives no candidates.
+	ModeFallback = Mode("fallback")
+	// ModeOverride: cod replaces the system completion.
+	ModeOverride = Mode("override")
+)
+
 type Command struct {
 	Args []string
 	Env  []string
@@ -61,6 +71,8 @@ type HelpPage struct {
 	Completions    []Completion
 	CheckSum       string
 	Command        Command
+	// Empty Mode on AddHelpPage keeps the existing mode of the executable (default fallback).
+	Mode Mode
 }
 
 type HelpPageInfo struct {
@@ -70,6 +82,7 @@ type HelpPageInfo struct {
 	Command         *Command
 	Completions     []Completion
 	CompletionCount int
+	Mode            Mode
 }
 
 type FlagContext struct {

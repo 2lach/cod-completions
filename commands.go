@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/dim-an/cod/datastore"
 	"github.com/dim-an/cod/server"
@@ -123,81 +124,79 @@ func apiPostexecMain(pid uint, command string) {
 		return
 	}
 
-	if rsp.PolicyMode == datastore.PolicyTrust {
-		// send update request
-		req := server.AddHelpPageRequest{
-			Command: datastore.Command{
-				Args: rsp.Args,
-				Env:  append(os.Environ(), rsp.Env...),
-				Dir:  dir,
-			},
-		}
-		rsp := server.AddHelpPageResponse{}
+	helpCommand := datastore.Command{
+		Args: rsp.Args,
+		Env:  append(os.Environ(), rsp.Env...),
+		Dir:  dir,
+	}
+	name := filepath.Base(rsp.Args[0])
 
-		err = app.Client().Request(&req, &rsp)
+	learn := func(policy datastore.Policy, mode datastore.Mode) server.AddHelpPageResponse {
+		req := server.AddHelpPageRequest{Command: helpCommand, Policy: policy, Mode: mode}
+		rsp := server.AddHelpPageResponse{}
+		err := app.Client().Request(&req, &rsp)
 		verifyFatal(err)
-		err = summarizeLearning(&rsp)
-		verifyFatal(err)
+		verifyFatal(summarizeLearning(&rsp))
+		return rsp
+	}
+
+	if rsp.PolicyMode == datastore.PolicyTrust {
+		learned := learn(datastore.PolicyUnknown, "")
+		probe, _ := probeSystemCompletion(rsp.Shell, name)
+		if probe.Exists && learned.HelpPage.Mode == datastore.ModeFallback {
+			fmt.Printf("cod: %s already has completions; cod will be used as fallback\n", name)
+		}
 		return
 	}
 
 	ui := NewUI()
+	if _, ok := ui.(FileUI); ok {
+		fatal(fmt.Errorf("require user interaction but stdin is not a terminal"))
+	}
 
-	// https://en.wikipedia.org/wiki/Box_Drawing_(Unicode_block)
-	shortOptions := fmt.Sprintf(
-		"cod detected a help command:\n  %v\nlearn completions for it? [yn?] > ",
-		strings.Join(rsp.Args, " "),
-	)
-
-	fullOptions := "\n"
-	fullOptions += " y => Yes, learn completions and enable autoupdates for this command\n"
-	fullOptions += " n => Not now\n"
-	fullOptions += " ? => show this help\n"
-	fullOptions += " \n"
-	fullOptions += " You can setup rules in cod config file. Check:\n"
-	fullOptions += "   $ cod help example-configuration\n"
-	fullOptions += " \n"
-	fullOptions += " > "
-
-	fmt.Print(ui.Styled("green", shortOptions))
-
-loop:
-	for {
-		r, err := ui.GetKeystroke("yn?")
-		if err != nil {
-			fatal(err)
+	probe, _ := probeSystemCompletion(rsp.Shell, name)
+	question := fmt.Sprintf("cod detected a help command:\n  %v\n", strings.Join(rsp.Args, " "))
+	if !probe.Exists {
+		r, err := askChoice(ui, question+"learn completions for it?", learnChoices(false, rsp.Args[0]))
+		verifyFatal(err)
+		if r == 'y' {
+			learn(datastore.PolicyTrust, "")
 		}
+		return
+	}
 
-		switch r {
-		case 'y':
-			var policy datastore.Policy
-			policy = datastore.PolicyTrust
-			req := server.AddHelpPageRequest{
-				Command: datastore.Command{
-					Args: rsp.Args,
-					Env:  append(os.Environ(), rsp.Env...),
-					Dir:  dir,
-				},
-				Policy: policy,
-			}
-			rsp := server.AddHelpPageResponse{}
+	dryRunReq := server.AddHelpPageRequest{Command: helpCommand, DryRun: true}
+	dryRunRsp := server.AddHelpPageResponse{}
+	verifyFatal(app.Client().Request(&dryRunReq, &dryRunRsp))
+	question += ui.Styled("yellow", coverageLine(name, probe, flagsOf(dryRunRsp.HelpPage.Completions))) + "\n"
 
-			err = app.Client().Request(&req, &rsp)
-			verifyFatal(err)
-			err = summarizeLearning(&rsp)
-			verifyFatal(err)
-			break loop
-		case 'n':
-			// do nothing
-			break loop
-		case '?':
-			fmt.Print(ui.Styled("green", fullOptions))
-			continue
-		default:
-			panic(fmt.Errorf("unknown keystroke %v", r))
-		}
+	r, err := askChoice(ui, question+"what should cod do?", learnChoices(true, rsp.Args[0]))
+	verifyFatal(err)
+	switch r {
+	case '1':
+		_, err = server.AddIgnoreRule(userConfigPath(), rsp.Args[0])
+		verifyFatal(err)
+		fmt.Print(ui.Styled("green", fmt.Sprintf(
+			"cod: will not ask again for %s (undo: cod ignore remove %s)\n", name, rsp.Args[0])))
+	case '2':
+		learn(datastore.PolicyTrust, datastore.ModeFallback)
+	case '3':
+		learn(datastore.PolicyTrust, datastore.ModeOverride)
 	}
 }
+
+// probeSystemCompletion checks the shell of the client, or $SHELL if unknown.
+func probeSystemCompletion(shell, name string) (shells.ProbeResult, error) {
+	if shell == "" {
+		shell = filepath.Base(os.Getenv("SHELL"))
+	}
+	if shell != "zsh" && shell != "bash" {
+		return shells.ProbeResult{}, fmt.Errorf("cannot probe completions for shell %q", shell)
+	}
+	return shells.Probe(shell, name, probeTimeout)
+}
+
+const probeTimeout = 2 * time.Second
 
 func apiListClientsMain() {
 	app := NewApplication()
@@ -215,6 +214,11 @@ func apiListClientsMain() {
 }
 
 func initMain(pid uint, shell string) {
+	// Shells started by the completion probe must not attach or register cod completions.
+	if os.Getenv(shells.ProbeEnv) != "" {
+		return
+	}
+
 	app := NewApplication()
 	defer app.Close()
 
@@ -259,7 +263,7 @@ func initMain(pid uint, shell string) {
 	}
 }
 
-func apiCompleteWordsMain(_ uint, cword int, words []string) {
+func apiCompleteWordsMain(_ uint, cword int, words []string, withDescriptions bool) {
 	app := NewApplication()
 	defer app.Close()
 
@@ -281,8 +285,12 @@ func apiCompleteWordsMain(_ uint, cword int, words []string) {
 	err = app.Client().Request(&req, &rsp)
 	verifyFatal(err)
 
-	for _, c := range rsp.Completions {
-		fmt.Println(c)
+	for i, c := range rsp.Completions {
+		if withDescriptions {
+			fmt.Printf("%s\t%s\n", c, normalizeDescription(rsp.Descriptions[i]))
+		} else {
+			fmt.Println(c)
+		}
 	}
 }
 
@@ -385,23 +393,25 @@ func listMain(selectors []string, format string) {
 		return
 	}
 
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	_, err = fmt.Fprintln(w, "ID\tCommand\tDescription\tCompletions")
-	verifyFatal(err)
+	var rows []listRow
 	for _, item := range rsp.CommandItems {
-		quoted := "<broken>"
+		row := listRow{
+			ID:          item.Id,
+			Command:     "<broken>",
+			Description: item.Description,
+			Completions: item.CompletionCount,
+		}
 		if item.Command != nil {
-			quoted = shells.Quote(item.Command.Args)
+			row.Command = shortCommandName(item.Command.Args)
 		}
-
-		description := item.Description
-		if description == "" {
-			description = "-"
+		for _, c := range item.Completions {
+			if c.Description != "" {
+				row.Described++
+			}
 		}
-		_, err = fmt.Fprintf(w, "%v\t%v\t%v\t%v\n", item.Id, quoted, description, item.CompletionCount)
-		verifyFatal(err)
+		rows = append(rows, row)
 	}
-	err = w.Flush()
+	_, err = fmt.Print(renderListTable(rows, listWidth()))
 	verifyFatal(err)
 }
 
@@ -433,6 +443,7 @@ func showMain(selectors []string) {
 		fmt.Printf("Command: %v\n", quoted)
 		fmt.Printf("Executable: %v\n", item.ExecutablePath)
 		fmt.Printf("Description: %v\n", description)
+		fmt.Printf("Mode: %v\n", item.Mode)
 		fmt.Printf("Completions: %v\n", item.CompletionCount)
 		if len(item.Completions) == 0 {
 			continue
@@ -508,7 +519,7 @@ func updateMain(selectors []string) {
 
 func exampleConfigMain(createConfig bool) {
 	if !createConfig {
-		_, err := os.Stdout.WriteString(ExampleConfiguration)
+		_, err := os.Stdout.WriteString(generateConfigForThisMachine())
 		verifyFatal(err)
 		return
 	}
@@ -544,6 +555,6 @@ func exampleConfigMain(createConfig bool) {
 		verifyFatal(err)
 	}()
 
-	_, err = f.WriteString(ExampleConfiguration)
+	_, err = f.WriteString(generateConfigForThisMachine())
 	verifyFatal(err)
 }
